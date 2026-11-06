@@ -26,7 +26,7 @@ Dynamic Type `accessibility-large` (AX3). 7 tests per run, 21 passed, 0 failed.
 | `test06_callWithoutLiveKitShowsError` | agent online > "Call Agent" > relay answers 503 (LiveKit not configured) > error banner "Calls are not set up on your relay (LiveKit)" with a dismiss button | pass | pass | pass |
 | `test07_settingsAndUnpairConfirmation` | gear > Settings; "Unpair this phone" opens a confirmation; tapping outside closes it and keeps the pairing; "Unpair this phone" > "Unpair" returns to Welcome | pass | pass | pass |
 
-Screenshots of every step: `docs/screenshots/{light,dark,large}/` (16 per run).
+Screenshots of every step were taken by the UI tests (16 per run); they are not kept in the repo.
 
 Not clicked in the simulator, verified by code reading only: the QR scanner and torch (the
 simulator has no camera; the "No camera available" state is shown instead), "Open Settings" and
@@ -122,7 +122,7 @@ join banner, and the notification reply action.
 
 ## App Store screenshots
 
-`docs/appstore-screenshots/{en,es}/{iphone-medium,iphone-large}/`, 6 PNG per folder, no alpha
+the App Store screenshot run (en and es, iphone-medium and iphone-large), 6 PNG per folder, no alpha
 (checked with `sips -g hasAlpha`), status bar overridden to 9:41 and cleared afterwards. Medium:
 iPhone 17, iOS 27.0, 1206 x 2622. Large: iPhone 18 Pro Max, iOS 27.0, 1320 x 2868, because on
 iPhone 17 Pro Max with iOS 26.5 the test could not find `permissions.continue` although the button
@@ -144,7 +144,7 @@ Mode: during (session override). Skills read: core, ui, copywriting, human, code
 servers, in the "Machine room" rack-panel language of DESIGN.md, dial ENERGY 1 / RHYTHM 2 /
 MOTION 1.
 
-Scope: `vigia/web/`, served by the vigía at `/calendario/`. Screenshots: `docs/screenshots/calendario/`.
+Scope: `vigia/web/`, served by the vigía at `/calendario/`.
 All test data in those screenshots is a throwaway sample timetable; nothing in the page is seeded in
 production. The page was reviewed in Spanish, so labels are quoted as they appeared then.
 

@@ -208,23 +208,12 @@ AGENTRING_INSECURE_DEV=1 AGENTRING_DATA_DIR=<temp dir> node relay/dist/main.js`,
 ```sh
 TEST_RUNNER_AGENTRING_RELAY_URL=http://127.0.0.1:8080 \
 TEST_RUNNER_AGENTRING_API_KEY=$(cat <temp dir>/api_key) \
-TEST_RUNNER_SCREENSHOT_DIR=$PWD/docs/screenshots TEST_RUNNER_SCREENSHOT_SET=light \
+TEST_RUNNER_SCREENSHOT_DIR=$PWD/screenshots TEST_RUNNER_SCREENSHOT_SET=light \
 xcodebuild -project app-ios/Agentring.xcodeproj -scheme Agentring \
   -destination 'platform=iOS Simulator,name=iPhone 17' test
 ```
 
-## Screenshots
-
-From the simulator UI tests. More in [`docs/screenshots/`](docs/screenshots/).
-
-| Home | Messages | Settings |
-|---|---|---|
-| <img src="docs/screenshots/light/08-home-online.png" width="240" alt="Home with the relay connected and the agent online"> | <img src="docs/screenshots/light/11-messages-replied.png" width="240" alt="Messages thread with the agent's message and a reply"> | <img src="docs/screenshots/light/14-settings.png" width="240" alt="Settings with relay, device and diagnostics"> |
-
-App Store style screenshots in English and Spanish are in
-[`docs/appstore-screenshots/`](docs/appstore-screenshots/). The `AppStoreScreenshots` UI test makes
-them when `TEST_RUNNER_APPSTORE_LANG` is `en` or `es`; the relay needs
-`AGENTRING_AGENT_NAME=homelab` and an empty data directory.
+The tests save screenshots of every screen in `TEST_RUNNER_SCREENSHOT_DIR`.
 
 ## License
 
