@@ -1,0 +1,55 @@
+[project]
+name = "agentring"
+version = "0.2.0"
+description = "Let any AI agent call your phone over VoIP and message you (daemon + CLI)"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "agentring contributors" }]
+keywords = ["ai-agent", "voip", "livekit", "android", "notifications", "mcp"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Communications :: Telephony",
+]
+dependencies = [
+  "typer>=0.15",
+  "httpx>=0.28",
+  "websockets>=14",
+  "segno>=1.6",
+  "pyyaml>=6",
+  "python-dotenv>=1.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/mutonby/agentring"
+Documentation = "https://github.com/mutonby/agentring/tree/HEAD/docs"
+Issues = "https://github.com/mutonby/agentring/issues"
+Source = "https://github.com/mutonby/agentring"
+
+[project.optional-dependencies]
+# Voice: LiveKit realtime SDK (brings numpy), Kroko through sherpa-onnx, and Piper (brings onnxruntime,
+# which also runs Silero).
+# llama-server is a separate process, spoken to over HTTP. requirements.lock pins all of it for the native deploy.
+voice = ["livekit>=1.1.20,<1.2", "sherpa-onnx==1.13.8", "piper-tts==1.8.0"]
+
+[project.scripts]
+agentring = "agentring.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agentring"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

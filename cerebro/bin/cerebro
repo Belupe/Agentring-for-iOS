@@ -1,0 +1,7 @@
+#!/bin/sh
+# Runs the CLI from whichever checkout holds this script: the compiled build when present, otherwise through tsx.
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+if [ -f "$root/vigia/dist/brain/cli.js" ] && [ -z "$CEREBRO_DEV" ]; then
+  exec node --disable-warning=ExperimentalWarning "$root/vigia/dist/brain/cli.js" "$@"
+fi
+exec node --disable-warning=ExperimentalWarning --import "$root/vigia/node_modules/tsx/dist/esm/index.mjs" "$root/vigia/src/brain/cli.ts" "$@"

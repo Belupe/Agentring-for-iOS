@@ -1,0 +1,63 @@
+# Cerebro: the knowledge graph (mcp-memory) on @HOST@:@CEREBRO_PORT@. The mcp-memory binary and its auth
+# token live in @CEREBRO_DIR@ (see docs/deploy-native.md, "Cerebro").
+# Template: install.sh fills in the placeholders from .env (CEREBRO_ENABLED). Logs: journalctl -u cerebro -f
+[Unit]
+Description=Cerebro, mcp-memory knowledge graph (@HOST@:@CEREBRO_PORT@)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@AGENTRING_USER@
+Group=@AGENTRING_USER@
+WorkingDirectory=@CEREBRO_DIR@/data
+Environment=MCP_MEMORY_DURABILITY=sync
+# Binding to the address before it is configured fails with EADDRNOTAVAIL.
+ExecStartPre=@LIBEXEC@/wait-for-ip @HOST@ 60
+ExecStart=@CEREBRO_DIR@/bin/mcp-memory \
+  --transport http \
+  --bind @HOST@:@CEREBRO_PORT@ \
+  --memory-file @CEREBRO_DIR@/data/cerebro.db \
+  --auth-token-file @CEREBRO_DIR@/secrets/auth-token \
+  --enable-graph-read \
+  --enable-graph-write
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cerebro
+
+MemoryMax=512M
+TasksMax=256
+
+# Hardening.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+# The only writable path: the database (+ WAL) and exports.
+ReadWritePaths=@CEREBRO_DIR@/data
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+# AF_NETLINK: `ip` in ExecStartPre.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

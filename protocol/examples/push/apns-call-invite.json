@@ -1,0 +1,18 @@
+{
+  "description": "call.invite (agent_to_user) as a PushKit VoIP push. Empty aps; expiration = expires_at in seconds. Signed like signature-vector.json (same push_secret and relay_id); topic uses the example bundle id dev.agentring.ios.",
+  "push_secret": "q8Vx0m3cJ5a1n1wYg7Kc9b2dE4fH6iL8oP0rS2tU4vA",
+  "bundle_id": "dev.agentring.ios",
+  "headers": {
+    "apns-push-type": "voip",
+    "apns-topic": "dev.agentring.ios.voip",
+    "apns-priority": "10",
+    "apns-expiration": "1761200030"
+  },
+  "payload": {
+    "aps": {},
+    "v": "1",
+    "relay_id": "rly_01JB0000000000000000000010",
+    "event": "{\"type\":\"call.invite\",\"id\":\"evt_01JB0000000000000000000001\",\"ts\":1761200000000,\"seq\":41,\"call_id\":\"call_01JB0000000000000000000002\",\"direction\":\"agent_to_user\",\"agent_name\":\"Claude\",\"reason\":\"Deploy to prod is ready, need your go/no-go\",\"priority\":\"urgent\",\"expires_at\":1761200030000}",
+    "sig": "3MD_NlNXvg5KdVoeY1F4m1awEIba4t441tDahVmS34o"
+  }
+}

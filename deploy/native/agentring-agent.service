@@ -1,0 +1,66 @@
+# agentring voice AI: `agentring serve --ai`, connected to the relay with its API key.
+# No port of its own: a client of the relay, LiveKit, the LLM and the vigia. VAD, STT and TTS run inside it.
+# Template: install.sh fills in the placeholders from .env (VOICE_AI_ENABLED). Logs: journalctl -u agentring-agent -f
+[Unit]
+Description=agentring voice AI (serve --ai)
+Documentation=file://@REPO@/docs/deploy-native.md
+After=network-online.target agentring-relay.service agentring-llm.service
+Wants=network-online.target agentring-llm.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@AGENTRING_USER@
+Group=@AGENTRING_USER@
+# docker: status and log GETs over the socket. That group is as good as root; sending only GETs
+# is a rule of the code (voice/ops.py), not a limit the system enforces. adm: journalctl.
+SupplementaryGroups=docker adm
+WorkingDirectory=@AI_DIR@
+# After editing .env, restart this unit.
+EnvironmentFile=@REPO@/.env
+# Defaults for names that are empty or missing in .env; the relay writes its API key to data/relay.
+ExecStart=@LIBEXEC@/env-defaults \
+  AGENTRING_HOME=@AI_DIR@/home \
+  AGENTRING_LOCAL_MODELS_DIR=@AI_DIR@/models \
+  AGENTRING_LOCAL_LLM_URL=http://@HOST@:@LLM_PORT@ \
+  AGENTRING_LOCAL_VIGIA_URL=http://@HOST@:@VIGIA_PORT@ \
+  AGENTRING_RELAY_URL=http://@HOST@:@PORT@ \
+  AGENTRING_API_KEY_FILE=@DATA@/relay/api_key \
+  -- @AI_DIR@/venv/bin/agentring serve --ai
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=agentring-agent
+
+CPUWeight=200
+MemoryMax=1500M
+TasksMax=128
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+ReadWritePaths=@AI_DIR@/home
+# AF_UNIX: the Docker socket and systemctl. AF_NETLINK: libwebrtc lists the interfaces.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,62 @@
+# The voice AI's LLM (llama-server on @HOST@:@LLM_PORT@).
+# Template: install.sh fills in the placeholders from .env (VOICE_AI_ENABLED). Logs: journalctl -u agentring-llm -f
+[Unit]
+Description=agentring LLM (llama-server, @HOST@:@LLM_PORT@)
+Documentation=file://@REPO@/docs/deploy-native.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@AGENTRING_USER@
+Group=@AGENTRING_USER@
+WorkingDirectory=@AI_DIR@
+ExecStartPre=@LIBEXEC@/wait-for-ip @HOST@ 60
+ExecStart=@AI_DIR@/llama.cpp/build-sse42/bin/llama-server \
+  --host @HOST@ --port @LLM_PORT@ \
+  -m @AI_DIR@/models/llm/LFM2.5-350M-QAD-Q4_0.gguf --alias local \
+  -c 4096 -np 1 -t 3 -tb 3 --temp 0.3 --no-webui --sleep-idle-seconds 900
+Restart=always
+RestartSec=2
+TimeoutStopSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=agentring-llm
+
+# On a busy CPU more threads do worse: measured, 4 threads fell to 3 tokens/s while 3 held 7 to 17.
+# During a call it wins over services with the default weight (100); with no call it uses nothing.
+CPUWeight=200
+MemoryMax=3G
+MemorySwapMax=0
+TasksMax=64
+
+# No authentication: only this machine may talk to it.
+IPAddressDeny=any
+IPAddressAllow=@HOST@
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

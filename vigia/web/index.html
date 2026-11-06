@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F7F8F9">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#181B1F">
+  <title></title>
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div class="shell" data-tab="calendar">
+    <header class="status" id="status" data-i18n-aria-label="statusRegion">
+      <h1 class="brand"><img src="mark.svg" alt="" width="24" height="24"><span>Vigía</span></h1>
+      <div class="status-now" id="statusNow"></div>
+      <div class="status-tiers" id="statusTiers"></div>
+      <div class="status-quick" id="statusQuick"></div>
+    </header>
+
+    <div class="banner" id="banner" role="alert" hidden></div>
+
+    <main class="workspace">
+      <section class="cal" data-i18n-aria-label="calendarRegion">
+        <div class="toolbar">
+          <h2 class="range-title" id="rangeTitle" aria-live="polite"></h2>
+          <div class="seg" role="group" data-i18n-aria-label="view">
+            <button type="button" id="viewWeek" class="seg-btn" data-i18n="week"></button>
+            <button type="button" id="viewMonth" class="seg-btn" data-i18n="month"></button>
+          </div>
+          <div class="nav" role="group" data-i18n-aria-label="navigation">
+            <button type="button" id="prev" class="btn icon" data-i18n-aria-label="previous">‹</button>
+            <button type="button" id="today" class="btn" data-i18n="today"></button>
+            <button type="button" id="next" class="btn icon" data-i18n-aria-label="next">›</button>
+          </div>
+          <div class="layers" role="group" data-i18n-aria-label="visibleCalendars">
+            <button type="button" id="layerFixed" class="layer" data-i18n="fixed"><span class="swatch fixed" aria-hidden="true"></span></button>
+            <button type="button" id="layerVariable" class="layer" data-i18n="variable"><span class="swatch variable" aria-hidden="true"></span></button>
+          </div>
+          <button type="button" id="newBlock" class="btn primary" data-i18n="newBlock"></button>
+        </div>
+        <div class="day-strip" id="dayStrip" role="group" data-i18n-aria-label="weekdaysGroup" hidden></div>
+        <div class="legend" data-i18n-aria-label="alertRules">
+          <span data-i18n="ruleNormal"><span class="led normal" aria-hidden="true"></span></span>
+          <span data-i18n="ruleImportant"><span class="led important_only" aria-hidden="true"></span></span>
+          <span data-i18n="ruleDnd"><span class="led do_not_disturb" aria-hidden="true"></span></span>
+        </div>
+        <p class="hint" id="hint" hidden></p>
+        <div class="view" id="view"></div>
+      </section>
+
+      <aside class="rail">
+        <section class="panel panel-activity" aria-labelledby="suggestTitle">
+          <h2 id="suggestTitle" data-i18n="suggestions"></h2>
+          <div id="suggestions"></div>
+        </section>
+        <section class="panel panel-activity" aria-labelledby="whyTitle">
+          <h2 id="whyTitle" data-i18n="whyTitle"></h2>
+          <div id="decisions"></div>
+        </section>
+        <section class="panel panel-settings" aria-labelledby="settingsTitle">
+          <h2 id="settingsTitle" data-i18n="settings"></h2>
+          <form id="settingsForm" novalidate>
+            <fieldset class="rules">
+              <legend data-i18n="outsideBlocks"></legend>
+              <div id="defaultRule"></div>
+            </fieldset>
+            <div class="fields-2">
+              <label class="field"><span data-i18n="perRepair"></span>
+                <input type="number" name="repairBudgetUsd" min="0" step="0.5" inputmode="decimal" required></label>
+              <label class="field"><span data-i18n="perMonth"></span>
+                <input type="number" name="monthlyBudgetUsd" min="0" step="1" inputmode="decimal" required></label>
+            </div>
+            <p class="note" data-i18n="budgetNote"></p>
+            <label class="field"><span data-i18n="p2Threshold"></span>
+              <input type="number" name="p2CallThreshold" min="0" max="100" step="5" inputmode="numeric" required></label>
+            <div class="form-end">
+              <button type="submit" class="btn primary" data-i18n="saveSettings"></button>
+              <span class="note" id="settingsState" role="status"></span>
+            </div>
+          </form>
+        </section>
+      </aside>
+    </main>
+
+    <nav class="tabs" data-i18n-aria-label="sections">
+      <button type="button" data-tab-target="calendar" aria-current="page" data-i18n="calendarTab"></button>
+      <button type="button" data-tab-target="activity"><span data-i18n="alertsTab"></span><span class="tab-count" id="tabCount" hidden></span></button>
+      <button type="button" data-tab-target="settings" data-i18n="settingsTab"></button>
+    </nav>
+  </div>
+
+  <dialog id="blockDialog" aria-labelledby="blockDialogTitle">
+    <form id="blockForm" novalidate>
+      <h2 id="blockDialogTitle"></h2>
+
+      <fieldset class="scope" id="scopeField" hidden>
+        <legend data-i18n="applyTo"></legend>
+        <div class="seg-radio">
+          <label><input type="radio" name="scope" value="one"><span id="scopeOneLabel" data-i18n="onlyThisTime"></span></label>
+          <label><input type="radio" name="scope" value="series"><span data-i18n="wholeSeries"></span></label>
+        </div>
+      </fieldset>
+
+      <label class="field"><span data-i18n="blockTitle"></span>
+        <input type="text" name="title" maxlength="120" autocomplete="off" data-i18n-placeholder="titlePlaceholder"></label>
+
+      <fieldset id="calendarField">
+        <legend data-i18n="calendar"></legend>
+        <div class="seg-radio">
+          <label><input type="radio" name="calendar" value="fixed"><span data-i18n="fixedRepeats"><span class="swatch fixed" aria-hidden="true"></span></span></label>
+          <label><input type="radio" name="calendar" value="variable"><span data-i18n="variableOnce"><span class="swatch variable" aria-hidden="true"></span></span></label>
+        </div>
+      </fieldset>
+
+      <div class="when">
+        <div class="when-row">
+          <label class="field" data-date><span data-i18n="start"></span><input type="date" name="startDate"></label>
+          <label class="field"><span id="startTimeLabel"></span><input type="time" name="startTime" step="300"></label>
+        </div>
+        <div class="when-row">
+          <label class="field" data-date><span data-i18n="end"></span><input type="date" name="endDate"></label>
+          <label class="field"><span id="endTimeLabel"></span><input type="time" name="endTime" step="300"></label>
+        </div>
+        <p class="note" id="overnightNote" hidden data-i18n="overnight"></p>
+      </div>
+
+      <fieldset id="repeatField">
+        <legend data-i18n="repeat"></legend>
+        <div class="weekdays" id="weekdays"></div>
+        <div class="fields-2">
+          <label class="field"><span data-i18n="everyWeeks"></span>
+            <input type="number" name="interval" min="1" max="52" step="1" inputmode="numeric"></label>
+          <label class="field"><span data-i18n="untilOptional"></span>
+            <input type="date" name="until"></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="rules">
+        <legend data-i18n="alertRule"></legend>
+        <div id="blockRule"></div>
+      </fieldset>
+
+      <p class="form-error" id="blockError" role="alert" hidden></p>
+
+      <div class="dialog-actions">
+        <button type="button" class="btn danger" id="blockDelete" hidden></button>
+        <button type="button" class="btn" id="blockRestore" hidden data-i18n="backToSeries"></button>
+        <span class="spacer"></span>
+        <button type="button" class="btn" id="blockCancel" data-i18n="cancel"></button>
+        <button type="submit" class="btn primary" id="blockSave" data-i18n="save"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="scopeDialog" aria-labelledby="scopeDialogTitle">
+    <h2 id="scopeDialogTitle"></h2>
+    <p class="note" id="scopeDialogText"></p>
+    <div class="dialog-actions stack">
+      <button type="button" class="btn primary" id="scopeOne"></button>
+      <button type="button" class="btn" id="scopeSeries" data-i18n="wholeSeries"></button>
+      <button type="button" class="btn" id="scopeCancel" data-i18n="cancel"></button>
+    </div>
+  </dialog>
+
+  <p class="sr-only" id="live" aria-live="polite"></p>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

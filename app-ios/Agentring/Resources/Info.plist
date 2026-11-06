@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>APNS_ENV</key>
+	<string>$(AGENTRING_APNS_ENV)</string>
+	<key>AgentringAppGroup</key>
+	<string>group.$(AGENTRING_BUNDLE_ID)</string>
+	<key>AgentringKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(AGENTRING_BUNDLE_ID).shared</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+		<string>remote-notification</string>
+		<string>voip</string>
+	</array>
+</dict>
+</plist>

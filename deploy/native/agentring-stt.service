@@ -1,0 +1,62 @@
+# Fallback STT for the voice AI (whisper-server on @HOST@:@STT_PORT@). The normal STT is Kroko inside
+# the agent, so install.sh leaves this installed but stopped, and only when ai-build.sh found a whisper-server.
+# To use it: AGENTRING_LOCAL_STT=whisper:http://@HOST@:@STT_PORT@ in .env and systemctl enable --now agentring-stt.
+# Template: install.sh fills in the placeholders from .env. Logs: journalctl -u agentring-stt -f
+[Unit]
+Description=agentring STT (whisper-server, @HOST@:@STT_PORT@)
+Documentation=file://@REPO@/docs/deploy-native.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@AGENTRING_USER@
+Group=@AGENTRING_USER@
+WorkingDirectory=@AI_DIR@/whisper
+Environment=LD_LIBRARY_PATH=@AI_DIR@/whisper
+ExecStartPre=@LIBEXEC@/wait-for-ip @HOST@ 60
+ExecStart=@AI_DIR@/whisper/whisper-server --host @HOST@ --port @STT_PORT@ \
+  -m @AI_DIR@/whisper/model.bin -l @VOICE_LANGUAGE@ -t 4 -ac 512 -bo 1 \
+  --inference-path /v1/audio/transcriptions
+Restart=always
+RestartSec=2
+TimeoutStopSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=agentring-stt
+
+MemoryMax=1G
+# Swapped out, the first request once took 57 s with the small model.
+MemorySwapMax=0
+TasksMax=64
+
+# whisper-server has no authentication and exposes POST /load: only this machine may talk to it.
+IPAddressDeny=any
+IPAddressAllow=@HOST@
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

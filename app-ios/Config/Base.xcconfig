@@ -1,0 +1,7 @@
+// Shared by both targets. Copy Local.xcconfig.example to Local.xcconfig (git-ignored)
+// to set your Apple team and bundle id without touching the project.
+
+AGENTRING_BUNDLE_ID = dev.agentring.ios
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

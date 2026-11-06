@@ -1,0 +1,15 @@
+# The vigia's door to the root repair helper. Only the vigia group gets in.
+# Installed by deploy/native/install.sh when VIGIA_REPAIR_ENABLED=true.
+[Unit]
+Description=vigia repair helper
+
+[Socket]
+ListenStream=/run/vigia-repair.sock
+SocketUser=root
+SocketGroup=vigia
+SocketMode=0660
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

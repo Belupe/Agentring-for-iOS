@@ -1,0 +1,67 @@
+# LiveKit configuration for the native deploy (livekit.service).
+# Template: install.sh fills in the placeholders from .env and the key id, and writes the result to
+# @DATA@/livekit/livekit.yaml (0600). Edit this file and run install.sh again to apply it.
+#
+# Nothing secret here: the key pair is in keys.yaml, next to the rendered file.
+port: @LIVEKIT_PORT@
+# HTTP/WebSocket signalling and the server API only listen on the LAN address.
+bind_addresses:
+  - @HOST@
+key_file: @DATA@/livekit/keys.yaml
+rtc:
+  # ICE over TCP. LiveKit always listens on this port on every address (there is no
+  # setting to bind it); see docs/deploy-native.md, "Firewall".
+  tcp_port: @LIVEKIT_TCP_PORT@
+  port_range_start: @LIVEKIT_UDP_START@
+  port_range_end: @LIVEKIT_UDP_END@
+  # A server often also has Docker bridges or a VPN interface: media candidates (and the
+  # UDP sockets) are only offered on the LAN address.
+  ips:
+    includes:
+      - @HOST@/32
+  # node_ip becomes the public IPv4 (STUN from @HOST@ at startup, so a new address from
+  # the ISP is picked up on restart). LiveKit announces TURN/UDP as turn:<node_ip>:@TURN_UDP_PORT@,
+  # which is why it must be the public one. advertise_internal_ip keeps @HOST@ as a candidate
+  # for LAN clients. The self-ping check is skipped because the media ports are not
+  # forwarded (only @TURN_UDP_PORT@/udp).
+  use_external_ip: true
+  advertise_internal_ip: true
+  skip_external_ip_validation: true
+  # TURN/TLS comes from coturn (agentring-coturn.service) on @TURN_DOMAIN@:@TURN_TLS_PORT@.
+  # install.sh turns the #TLS lines on when TURN_TLS_ENABLED=true. LiveKit signs short-lived
+  # credentials with the shared secret (4 h by default) and sends them to the phone in the
+  # join response as turns:@TURN_DOMAIN@:@TURN_TLS_PORT@.
+  #TLS turn_servers:
+  #TLS   - host: @TURN_DOMAIN@
+  #TLS     port: @TURN_TLS_PORT@
+  #TLS     protocol: tls
+  #TLS     secret_file: @DATA@/livekit/turn-secret
+room:
+  # One short room per call; the relay deletes it when the call ends.
+  empty_timeout: 30
+  departure_timeout: 10
+  max_participants: 4
+# Built-in TURN, UDP only: phones outside the LAN reach the SFU through
+# <public IP>:@TURN_UDP_PORT@/udp (announced as turn:<node_ip>:@TURN_UDP_PORT@). Its TLS is not used:
+# LiveKit would always announce it on 443, which is often taken; TLS comes from coturn
+# (see rtc.turn_servers).
+turn:
+  enabled: true
+  udp_port: @TURN_UDP_PORT@
+  tls_port: 0
+  bind_addresses:
+    - @HOST@
+  # Relay sockets: they only talk to the SFU on this machine, so nothing to forward.
+  relay_range_start: @LIVEKIT_TURN_RELAY_START@
+  relay_range_end: @LIVEKIT_TURN_RELAY_END@
+  # TURN won't relay to private addresses unless allowed, and the SFU's LAN candidate is one.
+  # LiveKit also limits that relaying to its own media ports.
+  allow_restricted_peer_cidrs:
+    - @HOST@/32
+webhook:
+  # Must equal LIVEKIT_API_KEY (LiveKit does not expand variables in this file).
+  api_key: @LIVEKIT_API_KEY@
+  urls:
+    - http://@HOST@:@PORT@/v1/livekit/webhook
+logging:
+  level: info

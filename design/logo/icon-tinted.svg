@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- iOS app icon, tinted appearance: grayscale on black; iOS maps luminance to the tint, so the LED is brightest. Geometry on a 1024 grid, centre 512: LED r160, well r186, bezel r222, one pulse ring r300 w40 (a still frame of the in-app ringing pulse). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="dome" cx="468" cy="452" r="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.6" stop-color="#E4E4E4"/>
+      <stop offset="1" stop-color="#B8B8B8"/>
+    </radialGradient>
+    <radialGradient id="glint" cx="470" cy="448" r="78" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.0"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="#000000"/>
+  <circle cx="512" cy="512" r="300" fill="none" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="40"/>
+  <circle cx="512" cy="512" r="222" fill="#5C5C5C"/>
+  <circle cx="512" cy="512" r="186" fill="#0A0A0A"/>
+  <circle cx="512" cy="512" r="160" fill="url(#dome)"/>
+  <circle cx="512" cy="512" r="160" fill="url(#glint)"/>
+</svg>

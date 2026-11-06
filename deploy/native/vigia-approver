@@ -1,0 +1,99 @@
+#!/usr/bin/python3
+"""Decides whose phone can sign repairs. Run as root on the server; nothing else writes this list.
+
+  vigia-approver add <public key in base64> [name]
+  vigia-approver list
+  vigia-approver remove <device id>
+
+There is no API for this on purpose: what the vigia could do, an injected prompt could reach.
+"""
+import base64
+import binascii
+import hashlib
+import json
+import os
+import shutil
+import sys
+
+APPROVERS_FILE = "/etc/agentring/approvers.json"
+OWNER_GROUP = "vigia"
+# ASN.1 header of a P-256 public key in SPKI form, followed by the uncompressed point.
+SPKI_PREFIX = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+SPKI_LENGTH = 91
+
+
+def fingerprint(public_key):
+    """Returns the SHA-256 of the key, or raises ValueError if it isn't a P-256 SPKI."""
+    try:
+        der = base64.b64decode(public_key, validate=True)
+    except binascii.Error as err:
+        raise ValueError("not base64") from err
+    if len(der) != SPKI_LENGTH or not der.startswith(SPKI_PREFIX):
+        raise ValueError("not a P-256 public key in SPKI form")
+    return hashlib.sha256(der).hexdigest()
+
+
+def load(path):
+    with open(path, encoding="utf-8") as stream:
+        return json.load(stream)
+
+
+def save(path, approvers):
+    temp = f"{path}.tmp"
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o640)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(approvers, stream, indent=2)
+    if os.geteuid() == 0:
+        shutil.chown(temp, "root", OWNER_GROUP)
+    os.replace(temp, path)
+
+
+def add(approvers, public_key, name):
+    print_id = fingerprint(public_key)[:16]
+    if any(d["id"] == print_id for d in approvers["devices"]):
+        raise ValueError("that phone is already enrolled")
+    approvers["devices"].append({"id": print_id, "name": name, "public_key": public_key})
+
+
+def remove(approvers, device_id):
+    kept = [d for d in approvers["devices"] if d["id"] != device_id]
+    if len(kept) == len(approvers["devices"]):
+        raise ValueError("no phone has that id")
+    approvers["devices"] = kept
+
+
+def main(argv):
+    if len(argv) >= 3 and argv[1] == "add":
+        key, name = argv[2], argv[3] if len(argv) > 3 else "iPhone"
+        approvers = load(APPROVERS_FILE)
+        print(f"Fingerprint: {fingerprint(key)}")
+        print("Compare all of it with the one the phone shows in Settings.")
+        if input("Does it match? Type match: ").strip() != "match":
+            print("Nothing was added.")
+            return 1
+        add(approvers, key, name)
+        save(APPROVERS_FILE, approvers)
+        print("Added. Nothing needs restarting.")
+        return 0
+    if len(argv) == 2 and argv[1] == "list":
+        approvers = load(APPROVERS_FILE)
+        for device in approvers["devices"]:
+            print(device["id"], device.get("name", ""), fingerprint(device["public_key"]))
+        print(f"Access page: {'on' if approvers.get('allow_access_page') else 'off'}")
+        return 0
+    if len(argv) == 3 and argv[1] == "remove":
+        approvers = load(APPROVERS_FILE)
+        remove(approvers, argv[2])
+        save(APPROVERS_FILE, approvers)
+        print("Removed.")
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv))
+    except (OSError, ValueError) as err:
+        print(f"vigia-approver: {err}", file=sys.stderr)
+        sys.exit(1)

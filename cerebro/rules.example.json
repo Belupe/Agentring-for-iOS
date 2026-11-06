@@ -1,0 +1,43 @@
+{
+  "hostName": "server",
+  "hostVmid": 100,
+  "wanNode": "internet-wan",
+  "gatewayNode": "gateway",
+  "projectAliases": {
+    "myapp-supabase": "myapp",
+    "docker": "infrastructure",
+    "postgresql@18-main": "infrastructure",
+    "cloudflared-main": "infrastructure"
+  },
+  "ignoreDirs": ["go", "backups"],
+  "tiers": [
+    { "name": "proxmox", "tier": "P1" },
+    { "name": "gateway", "tier": "P1" },
+    { "name": "internet-wan", "tier": "P1" },
+    { "name": "server", "tier": "P1" },
+    { "name": "docker", "tier": "P1" },
+    { "name": "postgresql@18-main", "tier": "P1" },
+    { "name": "cloudflared-*", "tier": "P1" },
+    { "name": "myapp-supabase-db", "tier": "P1" },
+    { "name": "myapp", "tier": "P2" },
+    { "name": "demo*", "tier": "P3", "note": "Test project: it can wait for the daily digest." },
+    { "url": "status.example.com", "tier": "P3" }
+  ],
+  "addressOwners": {
+    "192.168.1.2:8006": "proxmox"
+  },
+  "hostnameOwners": {
+    "vpn.example.com": "wireguard"
+  },
+  "serviceDatabases": {
+    "myapp": "myapp"
+  },
+  "extraUnits": ["docker.service", "postgresql@18-main.service"],
+  "extraRelations": [
+    { "from": "grafana", "to": "grafana-prometheus", "type": "depends_on", "evidence": "same stack; Prometheus is Grafana's data source" }
+  ],
+  "notes": {
+    "postgresql@18-main": ["Does not listen on TCP: clients connect through the unix socket."]
+  },
+  "uncertain": {}
+}

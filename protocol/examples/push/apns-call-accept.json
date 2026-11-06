@@ -1,0 +1,20 @@
+{
+  "description": "call.accept by a user on an agent call, sent to every phone but the joiner, as a background push. Expiration = send time + 1 h (send time = event ts here). Signed like signature-vector.json (same push_secret and relay_id); topic uses the example bundle id dev.agentring.ios.",
+  "push_secret": "q8Vx0m3cJ5a1n1wYg7Kc9b2dE4fH6iL8oP0rS2tU4vA",
+  "bundle_id": "dev.agentring.ios",
+  "headers": {
+    "apns-push-type": "background",
+    "apns-topic": "dev.agentring.ios",
+    "apns-priority": "5",
+    "apns-expiration": "1761203604"
+  },
+  "payload": {
+    "aps": {
+      "content-available": 1
+    },
+    "v": "1",
+    "relay_id": "rly_01JB0000000000000000000010",
+    "event": "{\"type\":\"call.accept\",\"id\":\"evt_01JB0000000000000000000006\",\"ts\":1761200004000,\"seq\":43,\"call_id\":\"call_01JB0000000000000000000002\",\"by\":\"user\",\"device_id\":\"dev_01JB0000000000000000000009\"}",
+    "sig": "l_2XmZhhfV-lhmuVonG5sOsZDaTxM2-mJO_3vTfjfms"
+  }
+}

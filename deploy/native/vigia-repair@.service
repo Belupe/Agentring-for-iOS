@@ -1,0 +1,38 @@
+# One instance per connection: reads one request, answers and exits. See vigia-repair.
+# Runs as root because it rewrites other users' files and restarts services. The list of verbs
+# lives in the executable itself: this unit only narrows what a bug in it could touch.
+# Template: install.sh fills in the placeholders from .env (VIGIA_REPAIR_ENABLED).
+[Unit]
+Description=vigia repair helper (connection)
+CollectMode=inactive-or-failed
+
+[Service]
+Type=simple
+# Root-controlled, like the policy file: the vigia can't move the checkout it is kept out of.
+Environment=AGENTRING_CHECKOUT=@REPO@
+ExecStart=/usr/local/libexec/vigia-repair
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+SyslogIdentifier=vigia-repair
+TimeoutStartSec=infinity
+RuntimeMaxSec=600
+StateDirectory=vigia-repair
+StateDirectoryMode=0700
+UMask=0077
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=full
+ReadWritePaths=-/etc/dokploy/compose
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native

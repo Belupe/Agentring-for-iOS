@@ -1,0 +1,63 @@
+# agentring relay (pairing, events, push, call signalling) on @HOST@:@PORT@.
+# Template: install.sh fills in the placeholders from .env; update.sh rebuilds it. Logs: journalctl -u agentring-relay -f
+[Unit]
+Description=agentring relay (@HOST@:@PORT@)
+Documentation=file://@REPO@/docs/deploy-native.md
+# Ordering only: the relay works without LiveKit (calls fail until it starts).
+After=network-online.target livekit.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@AGENTRING_USER@
+Group=@AGENTRING_USER@
+WorkingDirectory=@REPO@/relay
+# After editing .env, restart this unit.
+EnvironmentFile=@REPO@/.env
+Environment=NODE_ENV=production
+# HOST comes from .env; binding to it before it is configured fails.
+ExecStartPre=@LIBEXEC@/wait-for-ip ${HOST} 60
+# Defaults for names that are empty or missing in .env (the secret is the one install.sh generates).
+ExecStart=@LIBEXEC@/env-defaults \
+  AGENTRING_DATA_DIR=@DATA@/relay \
+  LIVEKIT_API_SECRET_FILE=@DATA@/secrets/livekit-api-secret \
+  -- /usr/bin/node --disable-warning=ExperimentalWarning dist/main.js
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=agentring-relay
+
+MemoryMax=512M
+TasksMax=256
+
+# Hardening. No MemoryDenyWriteExecute: the V8 JIT needs writable and executable memory.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+# The only writable path: relay.db (+ WAL) and api_key.
+ReadWritePaths=@DATA@/relay
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# AF_NETLINK: `ip` in ExecStartPre and node listing the interfaces.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

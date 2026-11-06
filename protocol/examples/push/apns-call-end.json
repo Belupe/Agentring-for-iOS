@@ -1,0 +1,20 @@
+{
+  "description": "call.end of an agent call as a background push (call.missed is identical apart from the event). Expiration = send time + 30 s (send time = event ts here). Signed like signature-vector.json (same push_secret and relay_id); topic uses the example bundle id dev.agentring.ios.",
+  "push_secret": "q8Vx0m3cJ5a1n1wYg7Kc9b2dE4fH6iL8oP0rS2tU4vA",
+  "bundle_id": "dev.agentring.ios",
+  "headers": {
+    "apns-push-type": "background",
+    "apns-topic": "dev.agentring.ios",
+    "apns-priority": "5",
+    "apns-expiration": "1761200124"
+  },
+  "payload": {
+    "aps": {
+      "content-available": 1
+    },
+    "v": "1",
+    "relay_id": "rly_01JB0000000000000000000010",
+    "event": "{\"type\":\"call.end\",\"id\":\"evt_01JB0000000000000000000008\",\"ts\":1761200094000,\"seq\":44,\"call_id\":\"call_01JB0000000000000000000002\",\"by\":\"agent\",\"reason\":\"hangup\",\"duration_ms\":90000}",
+    "sig": "9bVimif3ikv6ILPcMNa3rB4PHP_MWVruyqeYf6lVTY0"
+  }
+}

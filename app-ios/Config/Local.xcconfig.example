@@ -1,0 +1,9 @@
+// Copy to Local.xcconfig (same folder). It is git-ignored.
+
+// Your Apple Developer team id (Xcode > Settings > Accounts, or developer.apple.com > Membership).
+DEVELOPMENT_TEAM = ABCDE12345
+
+// A bundle id you own. The relay's APNS_BUNDLE_ID must match it.
+// The extension becomes $(AGENTRING_BUNDLE_ID).NotificationService, the app group
+// group.$(AGENTRING_BUNDLE_ID) and the shared keychain group $(AGENTRING_BUNDLE_ID).shared.
+AGENTRING_BUNDLE_ID = com.example.agentring

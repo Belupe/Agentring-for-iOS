@@ -1,0 +1,23 @@
+.DS_Store
+node_modules/
+relay/dist/
+relay/data/
+*.p8
+app-ios/Config/Local.xcconfig
+app-ios/build/
+app-ios/DerivedData/
+app-ios/AgentringKit/.build/
+app-ios/AgentringKit/.swiftpm/
+xcuserdata/
+*.xcuserstate
+vigia/dist/
+vigia/data/
+.env
+.env.*
+!.env.example
+__pycache__/
+.pytest_cache/
+.venv/
+
+# Tests against your own inventory (cerebro/raw); they stay out of the repo.
+vigia/test/local/

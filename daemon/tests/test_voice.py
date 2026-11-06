@@ -1,0 +1,224 @@
+"""Voice AI building blocks, without a phone or a real model."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+pytest.importorskip("livekit")
+
+from agentring.voice import CallInfo, Tool, ToolCall, VoiceAgent, is_incoming_call, mcp_tools  # noqa: E402
+from agentring.voice.backend import AudioOut, Interrupted, Transcript, TurnComplete  # noqa: E402
+from agentring.voice.session import CallSession  # noqa: E402
+
+# ------------------------------------------------------------------ MCP tools
+
+
+class _Mcp(BaseHTTPRequestHandler):
+    sse = False
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        msg = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if "id" not in msg:
+            self.send_response(202)
+            self.end_headers()
+            return
+        m = msg["method"]
+        if m == "initialize":
+            res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "t"}}
+        elif m == "tools/list":
+            res = {"tools": [
+                {"name": "status", "description": "Status.", "inputSchema": {"type": "object", "properties": {}}},
+                {"name": "deploy", "description": "Deploy.", "inputSchema": {"type": "object", "properties": {"app": {"type": "string"}}}},
+                {"name": "broken", "description": "Fails.", "inputSchema": {"type": "object"}}]}
+        else:
+            name, args = msg["params"]["name"], msg["params"]["arguments"]
+            if name == "broken":
+                res = {"content": [{"type": "text", "text": "boom"}], "isError": True}
+            else:
+                res = {"content": [{"type": "text", "text": f"{name} ok {json.dumps(args)}"}]}
+        body = json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": res})
+        self.send_response(200)
+        self.send_header("mcp-session-id", "s1")
+        if self.sse:
+            data = f"event: message\ndata: {body}\n\n".encode()
+            self.send_header("content-type", "text/event-stream")
+        else:
+            data = body.encode()
+            self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+@pytest.mark.parametrize("sse", [False, True])
+def test_mcp_tools(sse):
+    handler = type("H", (_Mcp,), {"sse": sse})
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}/mcp"
+
+    async def run():
+        tools, client = await mcp_tools(url, allow=["status", "deploy", "broken"])
+        out = {t.name: await t.call({"app": "web"} if t.name == "deploy" else {}) for t in tools}
+        only, c2 = await mcp_tools(url, allow=["status"])
+        await client.aclose()
+        await c2.aclose()
+        return out, [t.name for t in only]
+
+    try:
+        out, only = asyncio.run(run())
+    finally:
+        srv.shutdown()
+    assert out == {"status": "status ok {}", "deploy": 'deploy ok {"app": "web"}', "broken": "Error: boom"}
+    assert only == ["status"]
+
+
+# ------------------------------------------------------------------ the call session
+
+
+class _NullBackend:
+    input_rate, output_rate, max_session_s = 16_000, 24_000, None
+
+
+def _session(**kw) -> CallSession:
+    tools = [
+        Tool("add", "Add.", lambda a, b: a + b),
+        Tool("slow", "Slow.", lambda: time.sleep(2), timeout_s=0.2),
+        Tool("fail", "Fail.", lambda: 1 / 0),
+        Tool("adeep", "Async.", _async_tool),
+    ]
+    agent = VoiceAgent(lambda: _NullBackend(), "x", tools, **kw)
+    return CallSession(agent, CallInfo("call_1", "test"))
+
+
+async def _async_tool(q: str) -> dict:
+    return {"answer": q.upper()}
+
+
+def test_tools_run_and_report_errors():
+    async def run():
+        s = _session()
+        return s, [await s.run_tool(ToolCall("1", "add", {"a": 2, "b": 3})),
+                   await s.run_tool(ToolCall("2", "adeep", {"q": "hi"})),
+                   await s.run_tool(ToolCall("3", "slow", {})),
+                   await s.run_tool(ToolCall("4", "fail", {})),
+                   await s.run_tool(ToolCall("5", "nope", {}))]
+
+    s, out = asyncio.run(run())
+    assert out[0] == "5"
+    assert json.loads(out[1]) == {"answer": "HI"}
+    assert out[2].startswith("Still running after 0 s")
+    assert out[3].startswith("Error: division by zero")
+    assert out[4].startswith("No such tool: nope. Available tools: add")
+    assert [t["name"] for t in s.tool_log] == ["add", "adeep", "slow", "fail", "nope"]
+
+
+def test_unknown_tool_suggests_the_closest_name():
+    # A voice model asked for "vulnerabilities" when the tool is "vulnerabilidades" and then gave up.
+    async def run():
+        return await _session().run_tool(ToolCall("1", "adds", {}))
+
+    assert asyncio.run(run()) == "No such tool: adds. Did you mean add? Call it again with that exact name."
+
+
+def test_before_tool_can_block_or_rewrite():
+    def guard(session, call):
+        if call.name == "fail":
+            return "Not done: nobody asked for it."
+        if call.name == "add":
+            return {**call.args, "b": 100}
+        return None
+
+    async def run():
+        s = _session(before_tool=guard)
+        return s, [await s.run_tool(ToolCall("1", "fail", {})), await s.run_tool(ToolCall("2", "add", {"a": 1, "b": 1}))]
+
+    s, out = asyncio.run(run())
+    assert out == ["Not done: nobody asked for it.", "101"]
+    assert s.tool_log[0]["skipped"] and not s.tool_log[1]["skipped"]
+    assert s.tool_log[1]["args"] == {"a": 1, "b": 100}
+
+
+def test_end_call_tool_and_specs():
+    async def run():
+        s = _session()
+        names = [t.name for t in s.tool_specs()]
+        out = await s.run_tool(ToolCall("1", "end_call", {}))
+        return s, names, out
+
+    s, names, out = asyncio.run(run())
+    assert names[-1] == "end_call" and "add" in names
+    assert s._hangup_at > 0 and out.startswith("Hanging up")
+
+    async def without():
+        return [t.name for t in _session(end_call_tool=False).tool_specs()]
+
+    assert "end_call" not in asyncio.run(without())
+
+
+def test_mixing_and_model_events():
+    import numpy as np
+
+    async def run():
+        s = _session()
+        chunk = 16_000 // 25  # samples per 40 ms
+        s.inputs["a"] = bytearray(np.full(chunk, 20_000, dtype=np.int16).tobytes())
+        s.inputs["b"] = bytearray(np.full(chunk + 10, 20_000, dtype=np.int16).tobytes())
+        mixed = np.frombuffer(s.take_mixed_input(), dtype=np.int16)
+        rest = (len(s.inputs["a"]), len(s.inputs["b"]))
+
+        s.handle_event(Transcript("user", "hola, "))
+        s.handle_event(Transcript("user", "¿qué tal?"))
+        s.handle_event(AudioOut(b"\x01\x00" * 100))
+        s.handle_event(Transcript("agent", "Bien."))
+        s.handle_event(TurnComplete())
+        queued = len(s.output)
+        s.handle_event(AudioOut(b"\x01\x00" * 100))
+        s.handle_event(Interrupted())
+        return s, mixed, rest, queued
+
+    s, mixed, rest, queued = asyncio.run(run())
+    assert len(mixed) == 640 and mixed.max() == 32767  # summed with clipping
+    assert rest == (0, 20)  # the longer one keeps its leftover
+    assert s.transcript == [("user", "hola, ¿qué tal?"), ("agent", "Bien.")]
+    assert s.last_user_speech_at > 0
+    assert queued == 200 and len(s.output) == 0  # interrupted: queued speech dropped
+
+
+def test_is_incoming_call():
+    now = time.time()
+    ev = {"type": "call.invite", "direction": "user_to_agent", "call_id": "c", "expires_at": (now + 20) * 1000}
+    assert is_incoming_call(ev, now)
+    assert not is_incoming_call({**ev, "expires_at": (now - 1) * 1000}, now)
+    assert not is_incoming_call({**ev, "direction": "agent_to_user"}, now)
+    assert not is_incoming_call({**ev, "type": "call.accept"}, now)
+
+
+def test_consult_agent_through_the_session():
+    import sys
+
+    from agentring.voice import CommandAgent, Consultations
+
+    slow = CommandAgent("ops", "Ops.", [sys.executable, "-c", "import sys, time; time.sleep(0.5); print('ok', sys.argv[1])",
+                                        "{task}"])
+
+    async def run():
+        c = Consultations([slow], answer_within_s=0.1)
+        agent = VoiceAgent(lambda: _NullBackend(), "x", [c.tool()])
+        s = CallSession(agent, CallInfo("call_1", "test"))
+        out = await s.run_tool(ToolCall("1", "consult_agent", {"agent": "ops", "task": "disk"}))
+        await c.drain(5)
+        return out, s._notes.get_nowait()
+
+    out, (note, respond) = asyncio.run(run())
+    assert "working on it" in out
+    assert "ok disk" in note and respond is True

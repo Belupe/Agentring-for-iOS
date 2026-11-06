@@ -1,0 +1,27 @@
+{
+  "description": "msg.new from the agent as an alert push. The alert text is a fixed placeholder; the NSE verifies sig and shows the real text. Expiration = send time + 28 days (send time = event ts here). Signed like signature-vector.json (same push_secret and relay_id); topic uses the example bundle id dev.agentring.ios.",
+  "push_secret": "q8Vx0m3cJ5a1n1wYg7Kc9b2dE4fH6iL8oP0rS2tU4vA",
+  "bundle_id": "dev.agentring.ios",
+  "headers": {
+    "apns-push-type": "alert",
+    "apns-topic": "dev.agentring.ios",
+    "apns-priority": "10",
+    "apns-expiration": "1763619200"
+  },
+  "payload": {
+    "aps": {
+      "alert": {
+        "title": "agentring",
+        "body": "New message"
+      },
+      "mutable-content": 1,
+      "sound": "default",
+      "thread-id": "messages",
+      "category": "MSG_REPLY"
+    },
+    "v": "1",
+    "relay_id": "rly_01JB0000000000000000000010",
+    "event": "{\"type\":\"msg.new\",\"id\":\"evt_01JB0000000000000000000003\",\"ts\":1761200000000,\"seq\":45,\"msg_id\":\"msg_01JB0000000000000000000004\",\"from\":\"agent\",\"text\":\"Build finished ✅\"}",
+    "sig": "2bTXB6rfWn6PpznOF-vi1Jz4m8vxs3XWqlx7x8q0IjE"
+  }
+}

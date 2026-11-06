@@ -1,0 +1,8 @@
+Agentring for iOS
+Copyright 2026 Belupe
+
+Based on agentring by mutonby (https://github.com/mutonby/agentring), Apache License 2.0.
+Modified: the relay gains an APNs push provider and iOS device support; the iOS app is new; the
+daemon in daemon/ loses every paid voice provider and gains a local voice backend. New: the
+vigia watchdog, its calendar and optional repairs (vigia/), the cerebro knowledge graph
+(cerebro/) and the native deployment (deploy/native/).

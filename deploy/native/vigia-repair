@@ -1,0 +1,936 @@
+#!/usr/bin/python3
+"""Root side of the vigia's repairs: a closed list of verbs, one request per connection.
+
+systemd starts one instance per connection on /run/vigia-repair.sock (vigia-repair.socket).
+The request is one line of JSON, the answer another. There is no way to pass a command,
+values never reach an argv, and every path is walked without following links.
+
+This file is the last fence. The vigia's guard decides what a repair may do; what is here
+holds whatever the vigia asks, so it must not trust it. Standard library only.
+"""
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import textwrap
+import time
+
+STATE_DIR = "/var/lib/vigia-repair"
+PEER_USER = "vigia"
+APPROVERS_FILE = "/etc/agentring/approvers.json"
+# These only run with the operator's signature, which is made on their phone and can't be made here.
+APPROVAL_VERBS = {"compose_apply", "compose_up", "set_env_var"}
+APPROVAL_ID = re.compile(r"[0-9a-f]{32}\Z")
+MAX_REQUEST = 2 * 1024 * 1024
+MAX_FILE = 90_000
+MAX_LINES = 500
+COMMAND_TIMEOUT_S = 240
+
+CONTAINER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+UNIT = re.compile(r"[A-Za-z0-9][A-Za-z0-9@_.:-]{0,127}\.service\Z")
+
+# Root-owned and read only here: the vigia must never be able to loosen what this helper allows.
+POLICY_FILE = "/etc/agentring/vigia-repair.json"
+DEFAULT_RUN_AS = "agentring"
+DEFAULT_PROJECTS_DIR = "/home/agentring"
+# The operator's policy file adds to these lists; it can never take anything out of them.
+BUILTIN_UNITS = ("agentring-vigia", "vigia-repair.*", "cerebro", "cloudflared.*", "dokploy.*", "docker", "containerd",
+                 "ssh", "sshd", "systemd-.*", "networking", "NetworkManager")
+BUILTIN_CONTAINERS = ("agentring-vigia", "cerebro", "mcp-memory", "cloudflared.*", "dokploy.*", "traefik.*", ".*-traefik")
+DOKPLOY_PROJECTS = "/etc/dokploy/compose/[^/]+/code"
+BUILTIN_EXCLUDED = (r"/etc/dokploy/compose/(authelia|lldap)-",)
+POLICY_KEYS = {"run_as", "projects_dir", "protected"}
+PROTECTED_KEYS = {"units", "containers", "paths"}
+USER_NAME = re.compile(r"[a-z_][a-z0-9_-]{0,31}\Z")
+
+
+class PolicyError(Exception):
+    """The policy file exists but can't be trusted: the helper refuses to serve anything."""
+
+
+def checkout_dir(projects_dir):
+    """The agentring checkout, set by vigia-repair@.service; its vigia, deploy and data dirs stay out of reach."""
+    return os.environ.get("AGENTRING_CHECKOUT") or f"{projects_dir}/agentring-ios"
+
+
+def absolute_dir(value, what):
+    if not isinstance(value, str) or not value.startswith("/") or "\0" in value or "\n" in value:
+        raise PolicyError(f"{what} must be an absolute path")
+    parts = value.rstrip("/").split("/")[1:]
+    if not parts or any(p in ("", ".", "..") for p in parts):
+        raise PolicyError(f"{what} must be an absolute path without . or .. segments")
+    return value.rstrip("/")
+
+
+def string_list(value, what):
+    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        raise PolicyError(f"{what} must be a list of non-empty strings")
+    return value
+
+
+def regex_list(value, what):
+    for pattern in string_list(value, what):
+        try:
+            re.compile(pattern)
+        except re.error as err:
+            raise PolicyError(f"{what}: {pattern!r} is not a valid regular expression ({err})") from err
+    return value
+
+
+def load_policy(path=None):
+    """Missing file: the defaults. Anything malformed raises PolicyError, so the helper fails closed."""
+    path = path or POLICY_FILE
+    try:
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+    except FileNotFoundError:
+        data = {}
+    except (OSError, UnicodeError, ValueError) as err:
+        raise PolicyError(f"cannot read {path}: {err}") from err
+    return parse_policy(data, path)
+
+
+def parse_policy(data, path="the policy"):
+    if not isinstance(data, dict) or set(data) - POLICY_KEYS:
+        raise PolicyError(f"{path} must be an object with only {', '.join(sorted(POLICY_KEYS))}")
+    run_as = data.get("run_as", DEFAULT_RUN_AS)
+    if not isinstance(run_as, str) or not USER_NAME.match(run_as) or run_as == "root":
+        raise PolicyError("run_as must be the name of an unprivileged user")
+    projects_dir = absolute_dir(data.get("projects_dir", DEFAULT_PROJECTS_DIR), "projects_dir")
+    protected = data.get("protected", {})
+    if not isinstance(protected, dict) or set(protected) - PROTECTED_KEYS:
+        raise PolicyError(f"protected must be an object with only {', '.join(sorted(PROTECTED_KEYS))}")
+    paths = [absolute_dir(p, "protected.paths") for p in string_list(protected.get("paths", []), "protected.paths")]
+    return {
+        "run_as": run_as,
+        "projects_dir": projects_dir,
+        "units": list(BUILTIN_UNITS) + regex_list(protected.get("units", []), "protected.units"),
+        "containers": list(BUILTIN_CONTAINERS) + regex_list(protected.get("containers", []), "protected.containers"),
+        "paths": paths,
+    }
+
+
+def apply_policy(policy):
+    """Compiles the policy into the module's checks."""
+    global RUN_AS, PROJECTS_DIR, PROTECTED_UNITS, PROTECTED_CONTAINERS, PROJECT_ROOT, EXCLUDED_PATHS
+    RUN_AS = policy["run_as"]
+    PROJECTS_DIR = policy["projects_dir"]
+    PROTECTED_UNITS = re.compile("(" + "|".join(f"(?:{p})" for p in policy["units"]) + r")\.service\Z")
+    PROTECTED_CONTAINERS = re.compile("(" + "|".join(f"(?:{p})" for p in policy["containers"]) + r")\Z")
+    PROJECT_ROOT = re.compile("(" + re.escape(PROJECTS_DIR) + "/[^/]+|" + DOKPLOY_PROJECTS + r")(/[^/]+)*\Z")
+    checkout = re.escape(checkout_dir(PROJECTS_DIR).rstrip("/"))
+    excluded = [checkout + r"/(vigia|deploy|data)(/|\Z)", *BUILTIN_EXCLUDED]
+    excluded += [re.escape(p) + r"(/|\Z)" for p in policy["paths"]]
+    EXCLUDED_PATHS = re.compile("(" + "|".join(excluded) + ")")
+
+
+apply_policy(parse_policy({}))
+
+CONFIG_FILE = re.compile(r"(.*\.(ya?ml|toml|json|conf|cfg|ini|properties)|Dockerfile(\..+)?|Caddyfile)\Z")
+SENSITIVE_FILE = re.compile(
+    r"(^\.env|\.env\.|^env\.|\.(pem|key|crt|p12|pfx|kdbx)$|^id_(rsa|ed25519|ecdsa)|secret|credential|password|authorized_keys|known_hosts|^acme\.json$|token|service[-_]?account|keyfile|api[-_]?keys?\.|^auth\.json$|^users_database\.|htpasswd)",
+    re.I,
+)
+SENSITIVE_DIR = re.compile(r"(\.git|\.ssh|\.gnupg|\.docker|\.aws|\.kube|node_modules|secrets?|certs?|ssl)\Z", re.I)
+EXECUTABLE_CONFIG = re.compile(
+    r"(package(-lock)?\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|tsconfig.*\.json|pyproject\.toml|poetry\.lock|composer\.json|cargo\.toml|deno\.jsonc?|pyvenv\.cfg|supervisord\.conf|uwsgi\.ini|php\.ini|ecosystem\.config\.json|\.gitlab-ci\.ya?ml|\.pre-commit-config\.yaml|dockerfile(\..+)?)\Z",
+    re.I,
+)
+EXECUTABLE_DIR = re.compile(r"(\.github|\.gitlab|\.husky|\.vscode|\.devcontainer)\Z", re.I)
+COMPOSE_FILE = re.compile(r"(docker-)?compose[\w.-]*\.ya?ml\Z", re.I)
+COMPOSE_CONTENT = re.compile(rb"^services:", re.M)
+
+UP_WAIT_S = 60
+ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
+# Written inside single quotes, where neither systemd nor compose expands anything.
+ENV_VALUE = re.compile(r"[^'\\\x00-\x1f\x7f]*\Z")
+# These change what the process runs or where it sends things, whatever the service.
+DENIED_ENV = re.compile(
+    r"(NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|LD_.*|PATH|HOME|PYTHON.*|PERL5?OPT|PERL5LIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|BASH_ENV|ENV|GIT_.*|.*_PROXY|SSL_.*|COMPOSE_.*|DOCKER_.*)\Z",
+    re.I,
+)
+PROJECT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,127}\Z")
+SERVICE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+# Everything a repair may change in a service. A list of what is allowed, because the list of
+# what escapes (privileged, cap_add, hooks, driver_opts...) grows with every compose release.
+EDITABLE_SERVICE_KEYS = {"environment", "healthcheck", "restart", "mem_limit", "mem_reservation", "cpus", "image"}
+HOST_MODES = ("pid", "ipc", "uts", "network_mode", "cgroup", "userns_mode")
+RISKY_KEYS = ("privileged", "cap_add", "devices", "security_opt", "sysctls", "device_cgroup_rules", "volumes_from", "cgroup_parent", "runtime", "post_start", "pre_stop")
+
+INSPECT_FORMAT = (
+    '{{.Name}} {{.Config.Image}}{{"\\n"}}{{json .State}}{{"\\n"}}RestartCount={{.RestartCount}}'
+    '{{"\\n"}}{{json .HostConfig.RestartPolicy}}{{"\\n"}}{{json .Mounts}}'
+)
+
+
+class Refused(Exception):
+    """A request this helper won't serve. The message goes back to the caller."""
+
+
+def run(argv, timeout=COMMAND_TIMEOUT_S, **kwargs):
+    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/nonexistent", "LC_ALL": "C.UTF-8"}
+    return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout, env=env, stdin=subprocess.DEVNULL, check=False, **kwargs)
+
+
+def output(result):
+    return "\n".join(part for part in (result.stdout, result.stderr) if part)
+
+
+def checked(argv, **kwargs):
+    result = run(argv, **kwargs)
+    if result.returncode != 0:
+        raise Refused(result.stderr.strip() or f"{argv[0]} exited with code {result.returncode}")
+    return result.stdout
+
+
+def text_arg(args, key):
+    value = args.get(key)
+    if not isinstance(value, str):
+        raise Refused(f"missing {key}")
+    return value
+
+
+def line_count(args, key):
+    value = args.get(key, 100)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise Refused(f"{key} is not an integer")
+    return max(1, min(value, MAX_LINES))
+
+
+def container_arg(args, protect=False):
+    name = text_arg(args, "container")
+    if not CONTAINER.match(name):
+        raise Refused("invalid container name")
+    if protect and PROTECTED_CONTAINERS.match(name):
+        raise Refused(f"{name} is protected")
+    return name
+
+
+def unit_arg(args, protect=False):
+    name = text_arg(args, "unit")
+    if not UNIT.match(name):
+        raise Refused("invalid unit name")
+    if protect and PROTECTED_UNITS.match(name):
+        raise Refused(f"{name} is protected")
+    return name
+
+
+# --- Files ------------------------------------------------------------------
+
+
+def checked_path(path, write):
+    """The floor for any file: the vigia adds editable_files on top."""
+    if not path.startswith("/") or "\0" in path or "\n" in path:
+        raise Refused("invalid path")
+    parts = path.split("/")[1:]
+    if not parts or any(p in ("", ".", "..") for p in parts):
+        raise Refused("invalid path")
+    if EXCLUDED_PATHS.match(path):
+        raise Refused(f"{path} is out of scope")
+    if not PROJECT_ROOT.match(os.path.dirname(path)):
+        raise Refused(f"{path} is not inside a project")
+    name = parts[-1]
+    if SENSITIVE_FILE.search(name) or any(SENSITIVE_DIR.match(p) for p in parts[:-1]):
+        raise Refused(f"{name} may contain secrets")
+    if not CONFIG_FILE.match(name):
+        raise Refused(f"{name} is not a configuration file")
+    if write and (EXECUTABLE_CONFIG.match(name) or any(EXECUTABLE_DIR.match(p) for p in parts[:-1])):
+        raise Refused(f"{name} is more than configuration: changing it runs code")
+
+
+def open_parent(path):
+    """Walks down from / one component at a time, so no link on the way can redirect the rest."""
+    parts = [p for p in path.split("/") if p]
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for part in parts[:-1]:
+            try:
+                next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            except OSError as err:
+                raise Refused(f"{path}: cannot walk through {part} without following links ({err.strerror})") from err
+            os.close(fd)
+            fd = next_fd
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, parts[-1]
+
+
+def read_regular(dir_fd, name, limit=MAX_FILE):
+    """Refuses links, FIFOs and devices. Returns the bytes and the file's stat."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+    except OSError as err:
+        raise Refused(f"{name}: {err.strerror}") from err
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise Refused(f"{name} is not a regular file")
+        with os.fdopen(os.dup(fd), "rb") as stream:
+            data = stream.read(limit + 1)
+    finally:
+        os.close(fd)
+    if len(data) > limit:
+        raise Refused(f"{name} is too large for a configuration tool")
+    return data, info
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def keep_backup(data, name):
+    """Outside the project and root-only: the copy of a config or .env is as secret as the original."""
+    folder = os.path.join(STATE_DIR, "backups")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    path = os.path.join(folder, f"{int(time.time())}-{secrets.token_hex(4)}-{name}")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(data)
+    return path
+
+
+def replace_file(dir_fd, name, data, info):
+    """Same owner and mode, all or nothing. A rename replaces the entry: it can't write through a link."""
+    if info.st_nlink > 1:
+        raise Refused(f"{name} has several hard links")
+    temp = f".vigia-{secrets.token_hex(8)}.tmp"
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dir_fd)
+    try:
+        with os.fdopen(os.dup(fd), "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.fchown(fd, info.st_uid, info.st_gid)
+        os.fchmod(fd, stat.S_IMODE(info.st_mode))
+        os.rename(temp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException:
+        try:
+            os.unlink(temp, dir_fd=dir_fd)
+        except OSError:
+            pass
+        raise
+    finally:
+        os.close(fd)
+    os.fsync(dir_fd)
+
+
+def read_file(args):
+    path = text_arg(args, "path")
+    checked_path(path, write=False)
+    dir_fd, name = open_parent(path)
+    try:
+        data, _ = read_regular(dir_fd, name)
+    finally:
+        os.close(dir_fd)
+    return {"content": data.decode("utf-8", "strict"), "sha256": sha256(data)}
+
+
+def write_file(args):
+    path = text_arg(args, "path")
+    expected = text_arg(args, "expected_sha256")
+    content = text_arg(args, "content").encode()
+    checked_path(path, write=True)
+    if COMPOSE_FILE.match(os.path.basename(path)) or COMPOSE_CONTENT.search(content):
+        raise Refused("a compose file can only be changed with edit_compose")
+    if len(content) > MAX_FILE:
+        raise Refused("the new content is too large")
+    dir_fd, name = open_parent(path)
+    try:
+        data, info = read_regular(dir_fd, name)
+        if COMPOSE_CONTENT.search(data):
+            raise Refused("a compose file can only be changed with edit_compose")
+        if sha256(data) != expected:
+            raise Refused(f"{name} has changed since it was read")
+        backup = keep_backup(data, name)
+        replace_file(dir_fd, name, content, info)
+    finally:
+        os.close(dir_fd)
+    return {"backup": backup}
+
+
+# --- Read-only state --------------------------------------------------------
+
+
+def docker_ps(_args):
+    return {"text": output(run(["docker", "ps", "-a", "--format", "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}"]))}
+
+
+def docker_logs(args):
+    return {"text": output(run(["docker", "logs", "--tail", str(line_count(args, "tail")), container_arg(args)]))}
+
+
+def docker_inspect(args):
+    return {"text": output(run(["docker", "inspect", "--format", INSPECT_FORMAT, container_arg(args)]))}
+
+
+def systemd_status(args):
+    return {"text": output(run(["systemctl", "status", "--no-pager", "--lines=30", "--", unit_arg(args)]))}
+
+
+def systemd_logs(args):
+    return {"text": output(run(["journalctl", "--no-pager", "-n", str(line_count(args, "lines")), "-u", unit_arg(args)]))}
+
+
+def disk_usage(_args):
+    return {"text": output(run(["df", "-h", "-x", "tmpfs", "-x", "devtmpfs", "-x", "overlay"])) + "\n" + output(run(["free", "-h"]))}
+
+
+# --- Restarts ---------------------------------------------------------------
+
+
+def restart_container(args):
+    name = container_arg(args, protect=True)
+    checked(["docker", "restart", name])
+    return {"text": f"{name} restarted."}
+
+
+def restart_unit(args):
+    name = unit_arg(args, protect=True)
+    checked(["systemctl", "restart", "--", name])
+    return {"text": f"{name} restarted."}
+
+
+# --- Compose ----------------------------------------------------------------
+
+
+def canonical_hash(config):
+    return sha256(json.dumps(config, sort_keys=True, separators=(",", ":")).encode())
+
+
+def image_repo(image):
+    name = str(image).split("@", 1)[0]
+    head, _, tail = name.rpartition(":")
+    return head if head and "/" not in tail else name
+
+
+def hazards(service):
+    """What this service already holds that a repair must never add. Goes on the approval screen."""
+    found = [key for key in RISKY_KEYS if service.get(key)]
+    for key in HOST_MODES:
+        value = service.get(key)
+        if isinstance(value, str) and (value == "host" or value.startswith(("service:", "container:"))):
+            found.append(f"{key}: {value}")
+    for volume in service.get("volumes") or []:
+        if not isinstance(volume, dict) or volume.get("type") != "bind":
+            continue
+        source = str(volume.get("source", ""))
+        found.append("docker.sock" if source.endswith("docker.sock") else f"bind {source}")
+    return found
+
+
+def validate(before, after, target):
+    """The normalized configs, so anchors, overrides and ${VAR} have already been resolved. Returns (violations, changes)."""
+    violations = []
+    changes = []
+    for key in sorted(set(before) | set(after)):
+        if key != "services" and before.get(key) != after.get(key):
+            violations.append(f"block {key}")
+    old_services = before.get("services") or {}
+    new_services = after.get("services") or {}
+    if set(old_services) != set(new_services):
+        violations.append("changes the list of services")
+    for name in sorted(set(old_services) & set(new_services)):
+        if name != target and old_services[name] != new_services[name]:
+            violations.append(f"service {name}")
+    old = old_services.get(target)
+    new = new_services.get(target)
+    if old is None or new is None:
+        return violations + [f"service {target} is missing"], changes
+    for key in sorted(set(old) | set(new)):
+        if old.get(key) == new.get(key):
+            continue
+        if key not in EDITABLE_SERVICE_KEYS:
+            violations.append(key)
+        elif key == "environment":
+            old_env = old.get(key) or {}
+            new_env = new.get(key) or {}
+            for var in sorted(set(old_env) | set(new_env)):
+                if old_env.get(var) != new_env.get(var):
+                    (violations if DENIED_ENV.match(var) else changes).append(f"environment.{var}")
+        elif key == "image" and image_repo(old.get(key)) != image_repo(new.get(key)):
+            violations.append("image: another repository")
+        else:
+            changes.append(key)
+    return violations, changes
+
+
+class Stack:
+    def __init__(self, container, labels):
+        self.container = container
+        self.project = labels.get("com.docker.compose.project", "")
+        self.service = labels.get("com.docker.compose.service", "")
+        self.workdir = labels.get("com.docker.compose.project.working_dir", "")
+        self.files = [f for f in labels.get("com.docker.compose.project.config_files", "").split(",") if f]
+        self.env_files = [f for f in labels.get("com.docker.compose.project.environment_file", "").split(",") if f]
+        self.running_hash = labels.get("com.docker.compose.config-hash", "")
+        if not PROJECT_NAME.match(self.project) or not SERVICE_NAME.match(self.service):
+            raise Refused(f"{container} does not come from a recognisable compose project")
+        if not PROJECT_ROOT.match(self.workdir) or EXCLUDED_PATHS.match(self.workdir):
+            raise Refused(f"{self.workdir or container} is out of scope")
+        if not self.files or not self.running_hash:
+            raise Refused(f"{container} does not say which compose file it comes from")
+        for path in self.files + self.env_files:
+            if not path.startswith(f"{self.workdir}/") or ".." in path.split("/"):
+                raise Refused(f"{path} is outside the project")
+
+    def argv(self, files=None):
+        argv = ["docker", "compose", "--project-name", self.project, "--project-directory", self.workdir]
+        for path in files or self.files:
+            argv += ["-f", path]
+        for path in self.env_files:
+            argv += ["--env-file", path]
+        return argv
+
+    def state_path(self, kind):
+        folder = os.path.join(STATE_DIR, "compose")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        return os.path.join(folder, f"{self.project}.{kind}.json")
+
+
+def docker_labels(container):
+    return json.loads(checked(["docker", "inspect", "--format", "{{json .Config.Labels}}", container]))
+
+
+def stack_of(args):
+    name = container_arg(args, protect=True)
+    return Stack(name, docker_labels(name))
+
+
+def runner_ids(path):
+    """As the file's owner, never root: `env_file: /etc/shadow` must fail, not print the file."""
+    import pwd
+
+    uid = os.stat(path).st_uid
+    entry = pwd.getpwuid(uid) if uid != 0 else pwd.getpwnam(RUN_AS)
+    return entry.pw_uid, entry.pw_gid
+
+
+def compose_json(stack, files=None):
+    uid, gid = runner_ids((files or stack.files)[0])
+    return json.loads(checked(stack.argv(files) + ["config", "--format", "json"], user=uid, group=gid, extra_groups=[]))
+
+
+def compose_hash(stack):
+    uid, gid = runner_ids(stack.files[0])
+    return checked(stack.argv() + ["config", "--hash", stack.service], user=uid, group=gid, extra_groups=[]).split()[-1]
+
+
+def load_state(stack, kind):
+    try:
+        with open(stack.state_path(kind), encoding="utf-8") as stream:
+            return json.load(stream)
+    except FileNotFoundError:
+        return None
+
+
+def save_state(stack, kind, value):
+    path = stack.state_path(kind)
+    fd = os.open(f"{path}.tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(value, stream)
+    os.replace(f"{path}.tmp", path)
+
+
+def drop_state(stack, kind):
+    try:
+        os.unlink(stack.state_path(kind))
+    except FileNotFoundError:
+        pass
+
+
+def baseline_of(stack):
+    """What is really running, as the reference to diff against, taken before the first change.
+
+    Compose's own hash ties the file on disk to the live container. If they differ, somebody
+    changed the disk and didn't apply it, and that must not become the new normal.
+    """
+    saved = load_state(stack, "baseline")
+    if saved and saved["running_hash"] == stack.running_hash:
+        return saved["config"]
+    if compose_hash(stack) != stack.running_hash:
+        raise Refused(f"the compose file of {stack.project} on disk is not what is running: the operator decides")
+    config = compose_json(stack)
+    save_state(stack, "baseline", {"running_hash": stack.running_hash, "config": config})
+    drop_state(stack, "pending")
+    return config
+
+
+def remember_original(stack, path, data):
+    """The first copy of each file since the baseline: what a rollback goes back to."""
+    pending = load_state(stack, "pending") or {}
+    if path not in pending:
+        pending[path] = keep_backup(data, os.path.basename(path))
+        save_state(stack, "pending", pending)
+
+
+def report(stack, baseline, after):
+    violations, changes = validate(baseline, after, stack.service)
+    service = (after.get("services") or {}).get(stack.service) or {}
+    return {"violations": violations, "changes": changes, "hazards": hazards(service), "config_sha256": canonical_hash(after)}
+
+
+def compose_file_arg(stack, args):
+    path = args.get("file", stack.files[0])
+    if path not in stack.files:
+        raise Refused(f"{path} is not a file of this compose project")
+    return path
+
+
+def checked_candidate(stack, path, content, expected):
+    """Normalizes the edit from a temporary copy, so the validator never reads a file it hasn't seen."""
+    dir_fd, name = open_parent(path)
+    temp = f".vigia-candidate-{secrets.token_hex(8)}.yml"
+    try:
+        data, info = read_regular(dir_fd, name)
+        if sha256(data) != expected:
+            raise Refused(f"{name} has changed since it was read")
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dir_fd)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(content)
+            os.fchown(stream.fileno(), info.st_uid, info.st_gid)
+            os.fchmod(stream.fileno(), stat.S_IMODE(info.st_mode))
+        return compose_json(stack, [os.path.join(os.path.dirname(path), temp) if f == path else f for f in stack.files]), data, info
+    finally:
+        try:
+            os.unlink(temp, dir_fd=dir_fd)
+        except OSError:
+            pass
+        os.close(dir_fd)
+
+
+def compose_read(args):
+    stack = stack_of(args)
+    path = compose_file_arg(stack, args)
+    dir_fd, name = open_parent(path)
+    try:
+        data, _ = read_regular(dir_fd, name)
+    finally:
+        os.close(dir_fd)
+    return {"path": path, "content": data.decode("utf-8", "strict"), "sha256": sha256(data)}
+
+
+def compose_check(args):
+    stack = stack_of(args)
+    baseline = baseline_of(stack)
+    if "content" not in args:
+        return report(stack, baseline, compose_json(stack))
+    path = compose_file_arg(stack, args)
+    after, _, _ = checked_candidate(stack, path, text_arg(args, "content").encode(), text_arg(args, "expected_sha256"))
+    return report(stack, baseline, after)
+
+
+def compose_apply(args):
+    stack = stack_of(args)
+    baseline = baseline_of(stack)
+    path = compose_file_arg(stack, args)
+    content = text_arg(args, "content").encode()
+    if len(content) > MAX_FILE:
+        raise Refused("the new content is too large")
+    after, data, info = checked_candidate(stack, path, content, text_arg(args, "expected_sha256"))
+    result = report(stack, baseline, after)
+    if result["violations"]:
+        raise Refused(f"this change cannot be made from here: {', '.join(result['violations'])}")
+    remember_original(stack, path, data)
+    dir_fd, name = open_parent(path)
+    try:
+        replace_file(dir_fd, name, content, info)
+    finally:
+        os.close(dir_fd)
+    return result
+
+
+def project_containers(stack):
+    listed = checked(["docker", "ps", "-a", "--no-trunc", "--filter", f"label=com.docker.compose.project={stack.project}", "--format", "{{.ID}} {{.Names}}"])
+    return dict(line.split(" ", 1)[::-1] for line in listed.splitlines() if " " in line)
+
+
+def is_healthy(container):
+    try:
+        state = json.loads(checked(["docker", "inspect", "--format", "{{json .State}}", container]))
+    except (Refused, ValueError):
+        return False
+    return state.get("Running") is True and (state.get("Health") or {}).get("Status", "healthy") == "healthy"
+
+
+def came_up(container):
+    deadline = time.monotonic() + UP_WAIT_S
+    while time.monotonic() < deadline:
+        if is_healthy(container):
+            return True
+        time.sleep(2)
+    return False
+
+
+def bring_up(stack, pull):
+    return run(stack.argv() + ["up", "-d", "--no-deps", "--no-build", "--pull", pull, stack.service])
+
+
+def roll_back(stack):
+    pending = load_state(stack, "pending") or {}
+    for path, backup in pending.items():
+        with open(backup, "rb") as stream:
+            data = stream.read()
+        dir_fd, name = open_parent(path)
+        try:
+            _, info = read_regular(dir_fd, name)
+            replace_file(dir_fd, name, data, info)
+        finally:
+            os.close(dir_fd)
+    bring_up(stack, "never")
+    drop_state(stack, "pending")
+
+
+def compose_up(args):
+    stack = stack_of(args)
+    baseline = baseline_of(stack)
+    after = compose_json(stack)
+    result = report(stack, baseline, after)
+    if result["violations"]:
+        raise Refused(f"this change cannot be applied from here: {', '.join(result['violations'])}")
+    if result["config_sha256"] != text_arg(args, "config_sha256"):
+        raise Refused("the compose file has changed since it was approved")
+    before = project_containers(stack)
+    old_image = ((baseline.get("services") or {}).get(stack.service) or {}).get("image")
+    new_image = ((after.get("services") or {}).get(stack.service) or {}).get("image")
+    started = bring_up(stack, "never" if old_image == new_image else "missing")
+    now = project_containers(stack)
+    others_intact = all(now.get(name) == cid for name, cid in before.items() if name != stack.container)
+    if started.returncode == 0 and others_intact and came_up(stack.container):
+        drop_state(stack, "baseline")
+        drop_state(stack, "pending")
+        return {"text": f"{stack.service} recreated with the approved compose file."}
+    roll_back(stack)
+    raise Refused(f"{stack.service} did not come up healthy with the change: it was rolled back")
+
+
+# --- Environment ------------------------------------------------------------
+
+
+def unit_env_file(unit):
+    listed = checked(["systemctl", "show", "--property=EnvironmentFiles", "--value", "--", unit])
+    files = [line.split(" ")[0] for line in listed.splitlines() if line.strip()]
+    if len(files) != 1:
+        raise Refused(f"{unit} does not have exactly one environment file")
+    everything = checked(["systemctl", "show", "--property=Id,EnvironmentFiles", "*.service"])
+    sharing = [block for block in everything.split("\n\n") if f"EnvironmentFiles={files[0]} " in block]
+    if len(sharing) > 1:
+        raise Refused(f"{files[0]} is shared by several services")
+    return files[0]
+
+
+def stack_env_file(stack):
+    if len(stack.env_files) > 1:
+        raise Refused(f"{stack.project} uses several environment files")
+    path = stack.env_files[0] if stack.env_files else f"{stack.workdir}/.env"
+    users = checked(["docker", "ps", "-a", "--format", '{{.Label "com.docker.compose.project.environment_file"}} {{.Label "com.docker.compose.project"}}'])
+    if len({line.split(" ")[-1] for line in users.splitlines() if line.startswith(f"{path} ")}) > 1:
+        raise Refused(f"{path} is shared by several projects")
+    return path
+
+
+def checked_env_path(path):
+    if not path.startswith("/") or ".." in path.split("/") or "\n" in path:
+        raise Refused("invalid path")
+    if EXCLUDED_PATHS.match(path) or not PROJECT_ROOT.match(os.path.dirname(path)):
+        raise Refused(f"{path} is out of scope")
+    name = os.path.basename(path)
+    if not (name == ".env" or name.startswith(".env.") or name.endswith(".env")):
+        raise Refused(f"{name} is not an environment file")
+
+
+def set_env_var(args):
+    """Write-only: nothing about the file comes back, not even whether the value was already there."""
+    name = text_arg(args, "name")
+    value = text_arg(args, "value")
+    if not ENV_NAME.match(name) or DENIED_ENV.match(name):
+        raise Refused(f"{name} cannot be changed from here")
+    if not ENV_VALUE.match(value):
+        raise Refused("the value cannot contain single quotes, backslashes or control characters")
+    stack = None
+    if "container" in args:
+        stack = stack_of(args)
+        baseline_of(stack)
+        path = stack_env_file(stack)
+    else:
+        path = unit_env_file(unit_arg(args, protect=True))
+    checked_env_path(path)
+    pattern = re.compile(rb"^(?:export[ \t]+)?" + name.encode() + rb"=.*$", re.M)
+    dir_fd, base = open_parent(path)
+    try:
+        data, info = read_regular(dir_fd, base, limit=1024 * 1024)
+        if len(pattern.findall(data)) != 1:
+            raise Refused(f"{name} must already be in its environment file exactly once")
+        if stack:
+            remember_original(stack, path, data)
+        else:
+            keep_backup(data, "env")
+        replace_file(dir_fd, base, pattern.sub(lambda _: f"{name}='{value}'".encode(), data), info)
+    finally:
+        os.close(dir_fd)
+    return {"text": f"{name} set. It takes a restart or a recreate to take effect."}
+
+
+VERBS = {
+    "compose_apply": compose_apply,
+    "compose_check": compose_check,
+    "compose_read": compose_read,
+    "compose_up": compose_up,
+    "disk_usage": disk_usage,
+    "docker_inspect": docker_inspect,
+    "docker_logs": docker_logs,
+    "docker_ps": docker_ps,
+    "read_file": read_file,
+    "restart_container": restart_container,
+    "restart_unit": restart_unit,
+    "set_env_var": set_env_var,
+    "systemd_logs": systemd_logs,
+    "systemd_status": systemd_status,
+    "write_file": write_file,
+}
+
+
+# --- Approval ---------------------------------------------------------------
+
+
+def signed_message(action_json, value_sha256):
+    return f"vigia-approval-v1\napprove\n{sha256(action_json.encode())}\n{value_sha256}".encode()
+
+
+def signature_is_valid(public_key, message, signature):
+    """openssl, since the standard library has no ECDSA. The files only live for this call."""
+    folder = os.path.join(STATE_DIR, "verify")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    stem = os.path.join(folder, secrets.token_hex(8))
+    pem = "-----BEGIN PUBLIC KEY-----\n" + "\n".join(textwrap.wrap(public_key, 64)) + "\n-----END PUBLIC KEY-----\n"
+    try:
+        with open(f"{stem}.pem", "w", encoding="ascii") as stream:
+            stream.write(pem)
+        with open(f"{stem}.sig", "wb") as stream:
+            stream.write(base64.b64decode(signature, validate=True))
+        with open(f"{stem}.msg", "wb") as stream:
+            stream.write(message)
+        return run(["openssl", "dgst", "-sha256", "-verify", f"{stem}.pem", "-signature", f"{stem}.sig", f"{stem}.msg"]).returncode == 0
+    finally:
+        for suffix in ("pem", "sig", "msg"):
+            try:
+                os.unlink(f"{stem}.{suffix}")
+            except FileNotFoundError:
+                pass
+
+
+def signed_args(verb, args):
+    """What the signature must cover, computed here from what is really about to run."""
+    fields = {key: args[key] for key in ("container", "unit", "file", "name", "config_sha256", "expected_sha256") if key in args}
+    if verb == "compose_apply":
+        fields["content_sha256"] = sha256(text_arg(args, "content").encode())
+    if verb == "set_env_var":
+        fields["value_sha256"] = sha256(text_arg(args, "value").encode())
+    return fields
+
+
+def require_approval(verb, args, approval):
+    if not isinstance(approval, dict):
+        raise Refused("this action needs the operator's approval")
+    with open(APPROVERS_FILE, encoding="utf-8") as stream:
+        approvers = json.load(stream)
+    action_json = approval.get("action_json")
+    if not isinstance(action_json, str):
+        raise Refused("invalid approval")
+    action = json.loads(action_json)
+    expected = signed_args(verb, args)
+    value_hash = ""
+    approved_args = dict(action.get("args") or {})
+    if approved_args.pop("value_source", None) == "user":
+        value_hash = expected.pop("value_sha256", "")
+    if approval.get("kind") == "device":
+        device = next((d for d in approvers.get("devices", []) if d.get("id") == approval.get("device_id")), None)
+        if device is None or not signature_is_valid(device["public_key"], signed_message(action_json, value_hash), approval.get("signature", "")):
+            raise Refused("invalid approval signature")
+    elif approval.get("kind") != "access" or approvers.get("allow_access_page") is not True:
+        raise Refused("invalid approval")
+    if action.get("verb") != verb or approved_args != expected:
+        raise Refused("the approval is for another action")
+    if not isinstance(action.get("expires_at"), int) or action["expires_at"] < time.time() * 1000:
+        raise Refused("the approval has expired")
+    approval_id = action.get("approval_id")
+    if not isinstance(approval_id, str) or not APPROVAL_ID.match(approval_id):
+        raise Refused("invalid approval")
+    folder = os.path.join(STATE_DIR, "approvals")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    try:
+        os.close(os.open(os.path.join(folder, approval_id), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600))
+    except FileExistsError as err:
+        raise Refused("that approval has already been used") from err
+
+
+def serve(request):
+    verb = VERBS.get(request.get("verb")) if isinstance(request, dict) else None
+    if verb is None:
+        return {"ok": False, "error": "unknown verb"}
+    args = request.get("args", {})
+    if not isinstance(args, dict):
+        return {"ok": False, "error": "invalid arguments"}
+    try:
+        if request["verb"] in APPROVAL_VERBS:
+            require_approval(request["verb"], args, request.get("approval"))
+        return {"ok": True, **verb(args)}
+    except Refused as err:
+        return {"ok": False, "error": str(err)}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "timed out"}
+    except (OSError, UnicodeError, ValueError) as err:
+        # Neither the type's detail nor a path of ours: this reaches a prompt.
+        return {"ok": False, "error": f"internal error ({type(err).__name__})"}
+
+
+def peer_uid(conn):
+    packed = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    return struct.unpack("3i", packed)[1]
+
+
+def read_request(conn):
+    buffer = b""
+    while b"\n" not in buffer:
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        buffer += chunk
+        if len(buffer) > MAX_REQUEST:
+            raise Refused("request too large")
+    return json.loads(buffer.split(b"\n", 1)[0])
+
+
+def main():
+    import pwd
+
+    conn = socket.socket(fileno=sys.stdin.fileno())
+    # The socket's group already limits this. It costs nothing to check who really came in.
+    if peer_uid(conn) != pwd.getpwnam(PEER_USER).pw_uid:
+        return 1
+    try:
+        apply_policy(load_policy())
+        pwd.getpwnam(RUN_AS)
+    except (PolicyError, KeyError) as err:
+        detail = str(err) if isinstance(err, PolicyError) else f"run_as user {RUN_AS} does not exist"
+        print(f"vigia-repair: refusing to start: {detail}", file=sys.stderr)
+        answer = {"ok": False, "error": f"the repair helper is disabled: its policy file is invalid ({detail})"}
+    else:
+        try:
+            answer = serve(read_request(conn))
+        except (Refused, ValueError):
+            answer = {"ok": False, "error": "invalid request"}
+    conn.sendall(json.dumps(answer, ensure_ascii=False).encode() + b"\n")
+    conn.shutdown(socket.SHUT_RDWR)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
